@@ -115,7 +115,7 @@ jobs:
               --failOnCVSS 0 \
               --nvdApiKey "$NVD_API_KEY_NVD_API_KEY" \
               --ossIndexUsername "$OSS_INDEX_USERNAME" \
-              --ossIndexPassword "$OSS_INDEX_PASSWORD" \
+              --ossIndexPassword "$OSS_INDEX_NEW_API_TOKEN" \
               --suppression .github/dependency-check-suppressions.xml \
               -s "scan-target/"
           }
