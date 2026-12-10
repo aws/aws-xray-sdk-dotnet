@@ -65,8 +65,13 @@ jobs:
       # it every run re-downloads ~450k CVE records from the NVD API, and a single transient
       # HTTP 5xx from NVD leaves the database empty, which aborts the whole scan.
       # The key rolls once a day, so only the first run of the day refreshes the data.
-      - name: Cache NVD database for dependency scan
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
+      #
+      # restore/save are used as separate steps on purpose. The combined actions/cache
+      # action only saves on job success, so while the scan step was failing the cache
+      # would never populate and every run would keep re-downloading the full data set.
+      - name: Restore NVD database for dependency scan
+        id: nvd_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
         with:
           path: ~/.cache/dependency-check-data
           key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
@@ -102,6 +107,7 @@ jobs:
 
           run_scan() {
             ./dependency-check/bin/dependency-check.sh \
+              --log dependency-check-verbose.log \
               --data "$HOME/.cache/dependency-check-data" \
               --nvdValidForHours 24 \
               --nvdMaxRetryCount 30 \
@@ -134,6 +140,33 @@ jobs:
             fi
           done
           exit "$status"
+
+      # TEMPORARY diagnostic step - to be reverted before this PR merges.
+      # OssIndexAnalyzer logs the underlying cause of "Failed to request component-reports"
+      # at DEBUG only, so --log is needed to see why it fails deterministically.
+      - name: TEMP diagnostic - OSS Index failure cause
+        if: always()
+        run: |
+          if [ ! -f dependency-check-verbose.log ]; then
+            echo "no verbose log produced"
+            exit 0
+          fi
+          echo "===== context around 'Error requesting component reports' ====="
+          grep -n -A 40 "Error requesting component reports" dependency-check-verbose.log | head -120 || echo "(pattern not found)"
+          echo
+          echo "===== OSS Index related exception lines ====="
+          grep -niE "ossindex|sonatype" dependency-check-verbose.log \
+            | grep -iE "exception|caused by|error|fail" | head -40 || echo "(none)"
+
+      # Save even when the scan failed: the downloaded NVD data is still valid and is
+      # what makes the next run fast and resilient. Skipped on an exact key hit, since
+      # the data is then already cached under today's key.
+      - name: Save NVD database for dependency scan
+        if: ${{ always() && steps.nvd_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
+        with:
+          path: ~/.cache/dependency-check-data
+          key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
 
       - name: Print dependency scan results on failure
         if: ${{ always() && steps.dep_scan.outcome != 'success' }}
