@@ -107,7 +107,6 @@ jobs:
 
           run_scan() {
             ./dependency-check/bin/dependency-check.sh \
-              --log dependency-check-verbose.log \
               --data "$HOME/.cache/dependency-check-data" \
               --nvdValidForHours 24 \
               --nvdMaxRetryCount 30 \
@@ -140,23 +139,6 @@ jobs:
             fi
           done
           exit "$status"
-
-      # TEMPORARY diagnostic step - to be reverted before this PR merges.
-      # OssIndexAnalyzer logs the underlying cause of "Failed to request component-reports"
-      # at DEBUG only, so --log is needed to see why it fails deterministically.
-      - name: TEMP diagnostic - OSS Index failure cause
-        if: always()
-        run: |
-          if [ ! -f dependency-check-verbose.log ]; then
-            echo "no verbose log produced"
-            exit 0
-          fi
-          echo "===== context around 'Error requesting component reports' ====="
-          grep -n -A 40 "Error requesting component reports" dependency-check-verbose.log | head -120 || echo "(pattern not found)"
-          echo
-          echo "===== OSS Index related exception lines ====="
-          grep -niE "ossindex|sonatype" dependency-check-verbose.log \
-            | grep -iE "exception|caused by|error|fail" | head -40 || echo "(none)"
 
       # Save even when the scan failed: the downloaded NVD data is still valid and is
       # what makes the next run fast and resilient. Skipped on an exact key hit, since
