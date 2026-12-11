@@ -56,6 +56,28 @@ jobs:
             OSS_INDEX, ${{ secrets.OSS_INDEX_SECRET_ARN }}
           parse-json-secrets: true
 
+      - name: Compute NVD cache key
+        id: nvd_cache_key
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      # Caching the local NVD copy is the upstream-recommended way to run dependency-check
+      # in CI (https://dependency-check.github.io/DependencyCheck/data/cachedb.html). Without
+      # it every run re-downloads ~450k CVE records from the NVD API, and a single transient
+      # HTTP 5xx from NVD leaves the database empty, which aborts the whole scan.
+      # The key rolls once a day, so only the first run of the day refreshes the data.
+      #
+      # restore/save are used as separate steps on purpose. The combined actions/cache
+      # action only saves on job success, so while the scan step was failing the cache
+      # would never populate and every run would keep re-downloading the full data set.
+      - name: Restore NVD database for dependency scan
+        id: nvd_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
+        with:
+          path: ~/.cache/dependency-check-data
+          key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
+          restore-keys: |
+            dependency-check-nvd-
+
       - name: Install published package for scanning
         run: |
           mkdir -p scan-target
@@ -81,11 +103,56 @@ jobs:
           curl -Ls "https://github.com/dependency-check/DependencyCheck/releases/download/v$VERSION/dependency-check-$VERSION-release.zip.asc" --output dependency-check.zip.asc
           gpg --verify dependency-check.zip.asc
           unzip dependency-check.zip
-          ./dependency-check/bin/dependency-check.sh --failOnCVSS 0 --nvdApiKey ${{ env.NVD_API_KEY_NVD_API_KEY }} --ossIndexUsername ${{ env.OSS_INDEX_USERNAME }} --ossIndexPassword ${{ env.OSS_INDEX_PASSWORD }} --suppression .github/dependency-check-suppressions.xml -s "scan-target/"
+          mkdir -p "$HOME/.cache/dependency-check-data"
+
+          run_scan() {
+            ./dependency-check/bin/dependency-check.sh \
+              --data "$HOME/.cache/dependency-check-data" \
+              --nvdValidForHours 24 \
+              --nvdMaxRetryCount 30 \
+              --ossIndexRemoteErrorWarnOnly true \
+              --failOnCVSS 0 \
+              --nvdApiKey "$NVD_API_KEY_NVD_API_KEY" \
+              --ossIndexUsername "$OSS_INDEX_USERNAME" \
+              --ossIndexPassword "$OSS_INDEX_NEW_API_TOKEN" \
+              --suppression .github/dependency-check-suppressions.xml \
+              -s "scan-target/"
+          }
+
+          # dependency-check exit codes: 0 = clean, 15 = vulnerabilities found (a real
+          # finding, report it), 13/14 = the analysis itself errored out. 13/14 are almost
+          # always a transient NVD/OSS Index outage, so retry rather than report a
+          # vulnerability we never actually looked for.
+          status=0
+          for attempt in 1 2 3; do
+            status=0
+            run_scan || status=$?
+            if [ "$status" -eq 0 ]; then
+              break
+            fi
+            if [ "$status" -ne 13 ] && [ "$status" -ne 14 ]; then
+              break
+            fi
+            echo "::warning::dependency-check attempt $attempt failed with exit $status (data source error)"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 60
+            fi
+          done
+          exit "$status"
+
+      # Save even when the scan failed: the downloaded NVD data is still valid and is
+      # what makes the next run fast and resilient. Skipped on an exact key hit, since
+      # the data is then already cached under today's key.
+      - name: Save NVD database for dependency scan
+        if: ${{ always() && steps.nvd_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
+        with:
+          path: ~/.cache/dependency-check-data
+          key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
 
       - name: Print dependency scan results on failure
-        if: ${{ steps.dep_scan.outcome != 'success' }}
-        run: less dependency-check-report.html
+        if: ${{ always() && steps.dep_scan.outcome != 'success' }}
+        run: cat dependency-check-report.html || echo "No dependency-check report was produced."
 
       - name: Build scan target for Trivy
         if: always()
