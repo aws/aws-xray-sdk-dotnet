@@ -35,7 +35,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net6.0'">
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="6.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="6.0.36" />
     <Compile Remove="AWSXRayEntityFramework6.cs" />
     <Compile Remove="EFInterceptor.netframework.cs" />
   </ItemGroup>
