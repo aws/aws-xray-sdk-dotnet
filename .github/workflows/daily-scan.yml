@@ -14,6 +14,10 @@ on:
 
 env:
   AWS_DEFAULT_REGION: us-east-1
+  # Pinned: the jeremylong.github.io current.txt version feed is unmaintained and still reports
+  # 12.1.0. Releases are signed with the key imported in the dependency scan step. Bumping this
+  # also starts a fresh NVD cache, because the version is part of the cache key.
+  DEPENDENCY_CHECK_VERSION: 13.0.0
 
 permissions:
   id-token: write
@@ -65,6 +69,8 @@ jobs:
       # it every run re-downloads ~450k CVE records from the NVD API, and a single transient
       # HTTP 5xx from NVD leaves the database empty, which aborts the whole scan.
       # The key rolls once a day, so only the first run of the day refreshes the data.
+      # The dependency-check version is in the key too: a data directory written by one version
+      # is not restored into another.
       #
       # restore/save are used as separate steps on purpose. The combined actions/cache
       # action only saves on job success, so while the scan step was failing the cache
@@ -74,9 +80,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
         with:
           path: ~/.cache/dependency-check-data
-          key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
+          key: dependency-check-nvd-${{ env.DEPENDENCY_CHECK_VERSION }}-${{ steps.nvd_cache_key.outputs.date }}
           restore-keys: |
-            dependency-check-nvd-
+            dependency-check-nvd-${{ env.DEPENDENCY_CHECK_VERSION }}-
 
       - name: Install published package for scanning
         run: |
@@ -98,13 +104,16 @@ jobs:
         if: always()
         run: |
           gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys 259A55407DD6C00299E6607EFFDE55BE73A2D1ED
-          VERSION=$(curl -s https://jeremylong.github.io/DependencyCheck/current.txt | head -n1 | cut -d" " -f1)
+          VERSION="$DEPENDENCY_CHECK_VERSION"
           curl -Ls "https://github.com/dependency-check/DependencyCheck/releases/download/v$VERSION/dependency-check-$VERSION-release.zip" --output dependency-check.zip
           curl -Ls "https://github.com/dependency-check/DependencyCheck/releases/download/v$VERSION/dependency-check-$VERSION-release.zip.asc" --output dependency-check.zip.asc
           gpg --verify dependency-check.zip.asc
           unzip dependency-check.zip
           mkdir -p "$HOME/.cache/dependency-check-data"
 
+          # OSS Index is served by the Sonatype Guide API, which 13.x uses by default. The Guide
+          # token goes in as the password only: a username would turn the auth header into
+          # "user:token" instead of the ":token" form the token scheme expects.
           run_scan() {
             ./dependency-check/bin/dependency-check.sh \
               --data "$HOME/.cache/dependency-check-data" \
@@ -113,7 +122,6 @@ jobs:
               --ossIndexRemoteErrorWarnOnly true \
               --failOnCVSS 0 \
               --nvdApiKey "$NVD_API_KEY_NVD_API_KEY" \
-              --ossIndexUsername "$OSS_INDEX_USERNAME" \
               --ossIndexPassword "$OSS_INDEX_NEW_API_TOKEN" \
               --suppression .github/dependency-check-suppressions.xml \
               -s "scan-target/"
@@ -148,7 +156,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 #v6.1.0
         with:
           path: ~/.cache/dependency-check-data
-          key: dependency-check-nvd-${{ steps.nvd_cache_key.outputs.date }}
+          key: dependency-check-nvd-${{ env.DEPENDENCY_CHECK_VERSION }}-${{ steps.nvd_cache_key.outputs.date }}
 
       - name: Print dependency scan results on failure
         if: ${{ always() && steps.dep_scan.outcome != 'success' }}
